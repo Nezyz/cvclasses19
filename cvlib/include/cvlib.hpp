@@ -36,9 +36,9 @@ class motion_segmentation : public cv::BackgroundSubtractor
     /// \param learningRate, in - negative for automatic rate, 0 keeps the model, 1 reinitializes it from the frame
     void apply(cv::InputArray image, cv::OutputArray fgmask, double learningRate = -1) override;
 
-    /// \see cv::BackgroundSubtractor::apply
+    /// \note The base class gained this overload in OpenCV 4.13, so omit override for older versions.
     /// \param knownForegroundMask, in - pixels known to be foreground, they are marked as foreground and do not train the model
-    void apply(cv::InputArray image, cv::InputArray knownForegroundMask, cv::OutputArray fgmask, double learningRate = -1) override;
+    void apply(cv::InputArray image, cv::InputArray knownForegroundMask, cv::OutputArray fgmask, double learningRate = -1);
 
     /// \see cv::BackgroundSubtractor::BackgroundSubtractor
     void getBackgroundImage(cv::OutputArray backgroundImage) const override
