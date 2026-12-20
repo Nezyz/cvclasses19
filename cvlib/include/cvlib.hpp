@@ -44,7 +44,7 @@ class motion_segmentation : public cv::BackgroundSubtractor
     cv::Mat bg_model_;
 };
 
-/// \brief FAST corner detection algorithm
+/// \brief FAST corner detection with 256-bit BRIEF descriptors
 class corner_detector_fast : public cv::Feature2D
 {
     public:
@@ -54,12 +54,25 @@ class corner_detector_fast : public cv::Feature2D
     /// \see Feature2d::detect
     virtual void detect(cv::InputArray image, CV_OUT std::vector<cv::KeyPoint>& keypoints, cv::InputArray mask = cv::noArray()) override;
 
-    /// \see Feature2d::compute
+    /// \brief Compute one packed BRIEF row per keypoint with a full 31x31 patch.
+    /// Keypoints too close to the image border are removed in place.
     virtual void compute(cv::InputArray image, std::vector<cv::KeyPoint>& keypoints, cv::OutputArray descriptors) override;
 
     /// \see Feature2d::detectAndCompute
     virtual void detectAndCompute(cv::InputArray image, cv::InputArray mask, std::vector<cv::KeyPoint>& keypoints, cv::OutputArray descriptors,
                                   bool useProvidedKeypoints = false) override;
+
+    int descriptorSize() const override;
+
+    int descriptorType() const override
+    {
+        return CV_8U;
+    }
+
+    int defaultNorm() const override
+    {
+        return cv::NORM_HAMMING;
+    }
 
     /// \see Feature2d::getDefaultName
     virtual cv::String getDefaultName() const override
@@ -76,6 +89,10 @@ class corner_detector_fast : public cv::Feature2D
     private:
     int threshold_ = 20;
 };
+
+/// \brief Count unordered pairs of packed binary descriptors by their bitwise SSD.
+/// \return Bin d contains the number of distinct row pairs differing in d bits.
+std::vector<int64> binary_ssd_histogram(const cv::Mat& descriptors);
 
 /// \brief Descriptor matched based on ratio of SSD
 class descriptor_matcher : public cv::DescriptorMatcher

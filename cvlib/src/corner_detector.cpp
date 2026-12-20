@@ -1,4 +1,4 @@
-/* FAST corner detector algorithm implementation.
+/* FAST corner detection and BRIEF descriptors.
  * @file
  * @date 2018-10-16
  * @author Anonymous
@@ -7,7 +7,9 @@
 #include "cvlib.hpp"
 
 #include <algorithm>
-#include <ctime>
+#include <array>
+#include <climits>
+#include <utility>
 
 namespace
 {
@@ -23,6 +25,71 @@ const int compass[] = {0, 4, 8, 12};
 // при изменении arc_length это значение нужно пересчитать
 const int min_compass_matches = 2;
 const float keypoint_size = 2 * radius + 1;
+
+constexpr int descriptor_bytes = 32;
+constexpr int patch_radius = 15;
+constexpr int blur_radius = 2;
+constexpr int sample_radius = patch_radius - blur_radius;
+using brief_pattern = std::array<std::pair<cv::Point, cv::Point>, descriptor_bytes * CHAR_BIT>;
+
+cv::Mat grayscale(cv::InputArray image)
+{
+    if (image.empty())
+        return {};
+    CV_Assert(image.depth() == CV_8U);
+    cv::Mat gray = image.getMat();
+    if (gray.channels() != 1)
+        cv::cvtColor(gray, gray, cv::COLOR_BGR2GRAY);
+    return gray;
+}
+
+void filter_by_mask(std::vector<cv::KeyPoint>& keypoints, cv::InputArray mask, cv::Size image_size)
+{
+    if (mask.empty())
+        return;
+    CV_Assert(mask.type() == CV_8UC1 && mask.size() == image_size);
+    cv::KeyPointsFilter::runByPixelsMask(keypoints, mask.getMat());
+}
+
+brief_pattern make_pattern()
+{
+    // Один и тот же набор пар нужен для всех точек, кадров и экземпляров детектора.
+    constexpr int pattern_seed = 42;
+    cv::RNG rng(pattern_seed);
+    const auto sample = [&rng]() { return cv::Point{rng.uniform(-sample_radius, sample_radius + 1), rng.uniform(-sample_radius, sample_radius + 1)}; };
+
+    brief_pattern pattern;
+    for (auto& pair : pattern)
+    {
+        pair.first = sample();
+        do
+        {
+            pair.second = sample();
+        } while (pair.first == pair.second);
+    }
+    return pattern;
+}
+
+void compute_brief(const cv::Mat& gray, const std::vector<cv::KeyPoint>& keypoints, cv::Mat descriptors)
+{
+    static const brief_pattern pattern = make_pattern();
+    constexpr int kernel_size = 2 * blur_radius + 1;
+    cv::Mat smoothed;
+    cv::GaussianBlur(gray, smoothed, cv::Size(kernel_size, kernel_size), 0);
+
+    descriptors.setTo(0);
+    for (int row = 0; row < descriptors.rows; ++row)
+    {
+        const cv::Point center = keypoints[row].pt;
+        uchar* bytes = descriptors.ptr(row);
+        for (size_t bit = 0; bit < pattern.size(); ++bit)
+        {
+            const auto& pair = pattern[bit];
+            if (smoothed.at<uchar>(center + pair.first) < smoothed.at<uchar>(center + pair.second))
+                bytes[bit / CHAR_BIT] |= static_cast<uchar>(1u << (bit % CHAR_BIT));
+        }
+    }
+}
 
 /// \brief Оценка угла для дуги ярче (sign = 1) или темнее (sign = -1) центра:
 ///        сумма превышений порога по точкам окружности или 0, если 9 подряд точек не набралось
@@ -79,10 +146,9 @@ cv::Ptr<corner_detector_fast> corner_detector_fast::create()
 void corner_detector_fast::detect(cv::InputArray image, CV_OUT std::vector<cv::KeyPoint>& keypoints, cv::InputArray mask)
 {
     keypoints.clear();
-    CV_Assert(image.depth() == CV_8U);
-    cv::Mat gray = image.getMat();
-    if (gray.channels() == 3)
-        cv::cvtColor(gray, gray, cv::COLOR_BGR2GRAY);
+    if (image.empty())
+        return;
+    const cv::Mat gray = grayscale(image);
 
     // подавление немаксимумов: остаются точки, у которых оценка максимальна в окрестности 3x3
     const cv::Mat scores = corner_scores(gray, threshold_);
@@ -90,35 +156,64 @@ void corner_detector_fast::detect(cv::InputArray image, CV_OUT std::vector<cv::K
     cv::dilate(scores, local_max, cv::Mat());
 
     std::vector<cv::Point> corners;
-    cv::findNonZero(scores > 0 & scores == local_max, corners);
+    cv::findNonZero((scores > 0) & (scores == local_max), corners);
     for (const auto& corner : corners)
         keypoints.emplace_back(corner, keypoint_size, -1.f, scores.at<float>(corner));
 
-    cv::KeyPointsFilter::runByPixelsMask(keypoints, mask.getMat());
+    filter_by_mask(keypoints, mask, gray.size());
 }
 
-void corner_detector_fast::compute(cv::InputArray, std::vector<cv::KeyPoint>& keypoints, cv::OutputArray descriptors)
+int corner_detector_fast::descriptorSize() const
 {
-    std::srand(unsigned(std::time(0))); // \todo remove me
-    // \todo implement any binary descriptor
-    const int desc_length = 2;
-    descriptors.create(static_cast<int>(keypoints.size()), desc_length, CV_32S);
-    auto desc_mat = descriptors.getMat();
-    desc_mat.setTo(0);
+    return descriptor_bytes;
+}
 
-    int* ptr = reinterpret_cast<int*>(desc_mat.ptr());
-    for (const auto& pt : keypoints)
+void corner_detector_fast::compute(cv::InputArray image, std::vector<cv::KeyPoint>& keypoints, cv::OutputArray descriptors)
+{
+    detectAndCompute(image, cv::noArray(), keypoints, descriptors, true);
+}
+
+void corner_detector_fast::detectAndCompute(cv::InputArray image, cv::InputArray mask, std::vector<cv::KeyPoint>& keypoints,
+                                            cv::OutputArray descriptors, bool useProvidedKeypoints)
+{
+    const cv::Mat gray = grayscale(image);
+    if (!useProvidedKeypoints)
+        detect(gray, keypoints, mask);
+    if (!descriptors.needed())
+        return;
+
+    cv::KeyPointsFilter::runByImageBorder(keypoints, gray.size(), patch_radius);
+    if (useProvidedKeypoints)
+        filter_by_mask(keypoints, mask, gray.size());
+    if (keypoints.empty())
     {
-        for (int i = 0; i < desc_length; ++i)
+        descriptors.release();
+        return;
+    }
+
+    descriptors.create(static_cast<int>(keypoints.size()), descriptorSize(), descriptorType());
+    compute_brief(gray, keypoints, descriptors.getMat());
+}
+
+std::vector<int64> binary_ssd_histogram(const cv::Mat& descriptors)
+{
+    CV_Assert(descriptors.type() == CV_8UC1);
+    std::vector<int64> bins(descriptors.cols * CHAR_BIT + 1);
+    // Для битов (a - b)^2 равно a XOR b. Считаем расстояния блоками без полной матрицы N x N.
+    constexpr int block_size = 64;
+    cv::Mat distances;
+    for (int start = 0; start < descriptors.rows - 1; start += block_size)
+    {
+        const int end = std::min(start + block_size, descriptors.rows - 1);
+        cv::batchDistance(descriptors.rowRange(start, end), descriptors.rowRange(start, descriptors.rows), distances, CV_32S, cv::noArray(),
+                          cv::NORM_HAMMING);
+        for (int i = 0; i < distances.rows; ++i)
         {
-            *ptr = std::rand();
-            ++ptr;
+            const int* row = distances.ptr<int>(i);
+            for (int j = i + 1; j < distances.cols; ++j)
+                ++bins[row[j]];
         }
     }
-}
-
-void corner_detector_fast::detectAndCompute(cv::InputArray, cv::InputArray, std::vector<cv::KeyPoint>&, cv::OutputArray descriptors, bool /*= false*/)
-{
-    // \todo implement me
+    return bins;
 }
 } // namespace cvlib
