@@ -94,19 +94,27 @@ class corner_detector_fast : public cv::Feature2D
 /// \return Bin d contains the number of distinct row pairs differing in d bits.
 std::vector<int64> binary_ssd_histogram(const cv::Mat& descriptors);
 
-/// \brief Descriptor matched based on ratio of SSD
+/// \brief Match packed binary descriptors using bitwise SSD (Hamming distance).
+/// A query is accepted only if the second nearest distance exceeds ratio times the nearest.
+/// The two candidates are compared before applying k or maxDistance.
 class descriptor_matcher : public cv::DescriptorMatcher
 {
     public:
-    /// \brief ctor
-    descriptor_matcher(float ratio = 1.5) : ratio_(ratio)
+    explicit descriptor_matcher(float ratio = 1.5f)
     {
+        set_ratio(ratio);
     }
 
-    /// \brief setup ratio threshold for SSD filtering
+    /// \brief Set the minimum separation factor between the two closest descriptors.
     void set_ratio(float r)
     {
+        CV_Assert(r >= 1.f);
         ratio_ = r;
+    }
+
+    bool isMaskSupported() const override
+    {
+        return true;
     }
 
     protected:
@@ -118,13 +126,7 @@ class descriptor_matcher : public cv::DescriptorMatcher
     virtual void radiusMatchImpl(cv::InputArray queryDescriptors, std::vector<std::vector<cv::DMatch>>& matches, float maxDistance,
                                  cv::InputArrayOfArrays masks = cv::noArray(), bool compactResult = false) override;
 
-    /// \see cv::DescriptorMatcher::isMaskSupported
-    virtual bool isMaskSupported() const override
-    {
-        return false;
-    }
-
-    /// \see cv::DescriptorMatcher::isMaskSupported
+    /// \see cv::DescriptorMatcher::clone
     virtual cv::Ptr<cv::DescriptorMatcher> clone(bool emptyTrainData = false) const override
     {
         cv::Ptr<cv::DescriptorMatcher> copy = new descriptor_matcher(*this);
@@ -136,6 +138,9 @@ class descriptor_matcher : public cv::DescriptorMatcher
     }
 
     private:
+    void find_matches(const cv::Mat& query, std::vector<std::vector<cv::DMatch>>& matches, int k, float max_distance, cv::InputArrayOfArrays masks,
+                      bool compact) const;
+
     float ratio_;
 };
 
